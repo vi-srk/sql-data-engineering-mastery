@@ -11,14 +11,14 @@ In this lab, you will practice how to keep your data safe and consistent when th
 ## Overview
 In real data pipelines, things go wrong mid-run, jobs get retried, and two scripts can try to touch the same database at once. This lab shows how to keep your data safe and clean using transactions, re-runnable upserts, and awareness of file locks.
 
-## What We Built (`week2_lab.sql`)
+## What We Built (`week2_lab.sql` & `pipeline_upsert.sql`)
 
 ### 1. Creating the Tables (`customers` and `orders`)
 - `customers`: Stores each customer's ID, unique email, and status.
 - `orders`: Stores each order's ID, which customer placed it, and the order amount (blocking negative numbers with `CHECK`).
 
 ### 2. Transactions: All-or-Nothing Changes (`BEGIN`, `COMMIT`, `ROLLBACK`)
-Imagine saving a customer and their order together—if the order fails, you shouldn't keep half the work.
+In `week2_lab.sql`, we include two transaction blocks purely for learning—one that fails and rolls back, and one with valid data that commits:
 - `BEGIN;`: Starts a group of changes so they aren't permanently saved yet.
 - `ROLLBACK;`: Cancels everything done since `BEGIN;` when an error happens (like a negative order amount), leaving tables clean.
 - `COMMIT;`: Saves all changes in the group permanently once every step succeeds.
@@ -31,9 +31,16 @@ Pipelines often retry after a network hiccup or re-send a batch. Running a norma
 
 ### 4. Concurrency & File Locks
 - A local `.duckdb` file only lets one process write at a time. If `duckdb.exe` already has the file open, a second process trying to open it hits an `IO Error`.
-- **Simple takeaway:** Don't let overlapping jobs write to the same local database file at the same time—run them one after another or coordinate schedules.
+- Simple takeaway: Don't let overlapping jobs write to the same local database file at the same time—run them one after another or coordinate schedules.
+
+### 5. Real-World Pipeline Pattern (`pipeline_upsert.sql`)
+In a real pipeline, you generally don't keep separate rollback/commit test blocks or hardcoded `VALUES` inserts inside production SQL. Instead, a real batch run uses:
+- **A staging table (`stg_orders`):** Holds incoming batch rows for the current run before merging them into the target table.
+- **A single transaction (`BEGIN;` ... `COMMIT;`):** Applies the batch atomically (or rolls back on error via your runner/orchestrator).
+- **Set-based `INSERT ... SELECT ... ON CONFLICT`:** Upserts staged rows cleanly so re-running the same batch is safe and idempotent.
 
 ## How to Run
-1. Open Command Prompt in `week2_transactions_upserts`[cite: 6].
-2. Start DuckDB with the database file: `..\duckdb.exe week2_practice.duckdb`[cite: 6]
-3. Run the queries in `week2_lab.sql` and check the final `SELECT` results[cite: 6].
+1. Open Command Prompt in `week2_transactions_upserts`.
+2. Start DuckDB with the database file:
+   ```cmd
+   ..\duckdb.exe week2_practice.duckdb
