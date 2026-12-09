@@ -1,16 +1,52 @@
 # Week 4: Recursive CTEs — Graph Traversal & Hierarchical Lineage
 
-## Why This Matters in Data Engineering
+## What We Are Going to Do in This Lab
 
-Real data pipelines are rarely flat tables—they are **directed graphs** (like table-to-table data lineage) or **hierarchies** (like org charts, product categories, or nested bills of materials). A standard `JOIN` only traverses a fixed number of relationships unless you write multiple joins by hand, and you still wouldn't know depth in advance.
+In this lab, we build a small data lineage table in DuckDB and use a **recursive CTE** (`WITH RECURSIVE`) to trace how data flows from raw source tables all the way to a final executive report.
 
-A **recursive CTE** (`WITH RECURSIVE`) solves variable-depth traversal in SQL by repeatedly joining a query back to its own previous results until no new rows are produced.
+### Why Standard `JOIN`s Aren't Enough (With a Simple Example)
+
+Imagine an **org chart** where each person lists who they report to:
+
+* **Alice** (CEO — no manager)
+* **Bob** reports to **Alice**
+* **Carla** reports to **Bob**
+* **David** reports to **Carla**
+
+If you use a normal `JOIN`, you have to decide how many levels deep to look ahead of time:
+
+* One `JOIN` only shows **1 step** (`Alice -> Bob`).
+* Two `JOIN`s only show **2 steps** (`Alice -> Bob -> Carla`).
+* If a new hire joins 5 levels deep tomorrow, a fixed `JOIN` query misses them unless you rewrite the SQL.
+
+Data pipelines work the same way: a dataset might take **2 hops** or **6 hops** from raw ingestion to a dashboard. A **recursive CTE** walks step by step automatically—starting at the beginning, moving one hop at a time, and stopping once there are no more connected rows to find.
+
+---
+
+## What Each Table and Pipeline Layer Means
+
+### 1. The Lineage Mapping Table (`table_lineage`)
+
+Instead of storing actual customer or order rows, `table_lineage` is a **map of table dependencies** (often called a **directed graph** because data flows in one direction: `upstream_table` feeds `downstream_table`):
+
+* `upstream_table`: The source or parent table that supplies data.
+* `downstream_table`: The target or child table built from that upstream data.
+
+### 2. What the Pipeline Table Names Mean in Data Engineering
+
+In modern data engineering (like layered warehouse and `dbt`-style architectures), table prefixes tell you what stage the data is in:
+
+* **`raw_customers` & `raw_orders` (Raw / Landing layer):** Untouched source data ingested from external systems (such as an app database, CRM, or payment provider). In our lab, these are the starting points (`'ROOT'`).
+* **`stg_customers` & `stg_orders` (Staging layer):** Lightly cleaned and standardized versions of the raw tables (for example, renaming columns consistently, casting timestamps/types, or removing exact duplicates) without heavy business logic yet.
+* **`int_order_items` (Intermediate layer):** A stepping-stone transformation that reshapes or enriches staging data (for example, calculating line-item totals or joining order details) before building final business tables.
+* **`fct_customer_revenue` (Fact layer):** A business-level table recording measurable events or metrics—here, customer revenue—by combining data from multiple upstream sources (`int_order_items` and `stg_customers`).
+* **`rpt_exec_kpis` (Reporting / Mart layer):** A high-level summary table tailored for dashboards or leadership KPIs.
 
 ---
 
 ## How the Code Works (`week4_lab.sql`)
 
-### 1. Modeling Lineage Edges (`DROP TABLE IF EXISTS`, `CREATE TABLE` & `INSERT OR IGNORE`)
+### Step 1: Create a Clean Lineage Table & Load Sample Relationships
 
 ```sql
 DROP TABLE IF EXISTS table_lineage;
@@ -23,12 +59,12 @@ CREATE TABLE table_lineage (
 
 ```
 
-* Each row represents one dependency edge: `upstream_table` feeds `downstream_table`.
-* A composite primary key `(downstream_table, upstream_table)` blocks exact duplicate edges while allowing a downstream table (such as `fct_customer_revenue`) to depend on multiple upstream tables.
-* Because primary key columns cannot be `NULL`, `'ROOT'` is used to identify top-level source tables (`raw_customers`, `raw_orders`).
-* `DROP TABLE IF EXISTS` + `CREATE TABLE` keeps re-runs clean even if the schema changes, and `INSERT OR IGNORE` prevents primary key errors on duplicate seed rows.
+* **`DROP TABLE IF EXISTS` + `CREATE TABLE`:** Starts fresh every time you run the script so old columns or leftover rows don't cause surprises.
+* **`PRIMARY KEY (downstream_table, upstream_table)`:** Prevents recording the exact same `downstream_table` + `upstream_table` pair twice, while still letting a table like `fct_customer_revenue` have **multiple** upstream parents (`int_order_items` and `stg_customers`).
+* **Why `'ROOT'` instead of `NULL`?** Because both columns are part of the `PRIMARY KEY`, SQL requires them to be `NOT NULL`. We use `'ROOT'` as a clear label for top-level source tables (`raw_customers` and `raw_orders`) that have no upstream parent in the table.
+* **`INSERT OR IGNORE INTO`:** Inserts our sample pipeline links safely without throwing an error if the statement is ever re-run.
 
-### 2. The Anchor Member (Iteration 0)
+### Step 2: Anchor Member — Find Where Traversal Starts (`hop_level = 0`)
 
 ```sql
 SELECT
@@ -41,10 +77,11 @@ WHERE upstream_table = 'ROOT'
 
 ```
 
-* Runs first to establish the starting nodes (`hop_level = 0`).
-* Sets `lineage_path` to the root table name so subsequent steps can build a readable trail.
+* This is the **starting point** of the recursive CTE. It runs **once** at the beginning.
+* It filters for `upstream_table = 'ROOT'` to grab `raw_customers` and `raw_orders`.
+* It sets `hop_level = 0` (zero transformation hops so far) and starts `lineage_path` with the root table's name.
 
-### 3. The Recursive Member (`UNION ALL` + Self-Reference)
+### Step 3: Recursive Member — Step Forward One Hop at a Time
 
 ```sql
 UNION ALL
@@ -60,43 +97,44 @@ JOIN lineage_tree lt
 
 ```
 
-* `UNION ALL` combines the anchor rows and each newly discovered hop without discarding duplicate paths.
-* `JOIN lineage_tree lt ON tl.upstream_table = lt.table_name` matches newly discovered tables in the current step against tables found in the immediately preceding step.
-* `lt.hop_level + 1` tracks how many transformations deep each table is from its source.
-* `lt.lineage_path || ' -> ' || tl.downstream_table` builds the full path string from source to downstream table using `||` concatenation.
+* **`UNION ALL`:** Appends newly discovered rows onto the results without throwing away rows from earlier steps.
+* **`JOIN lineage_tree lt ON tl.upstream_table = lt.table_name`:** This is the "recursion." `lineage_tree` (`lt`) refers to the CTE itself—specifically the rows found in the **previous step**. It finds any `table_lineage` row (`tl`) whose `upstream_table` matches a `table_name` we already reached.
+* **`lt.hop_level + 1`:** Adds `1` to the previous step's `hop_level` so you can see how many steps deep each table is.
+* **`lt.lineage_path || ' -> ' || tl.downstream_table`:** Uses `||` to glue strings together, building a human-readable trail like `raw_orders -> stg_orders -> int_order_items`.
+* **When does it stop?** Automatically, as soon as a step finds **0 matching downstream tables**.
 
-### 4. Reading Multiple Paths (`fct_customer_revenue` & `rpt_exec_kpis`)
+### Step 4: Why Some Tables Appear More Than Once in the Output
 
-* `fct_customer_revenue` receives data from both `stg_customers` (hop 2) and `int_order_items` (hop 3).
-* Because `rpt_exec_kpis` depends on `fct_customer_revenue`, it appears along both lineage paths (at hop 3 and hop 4).
-* Preserving every path is valuable during incident debugging and impact analysis when you need to trace every route from a source table to a downstream dashboard or report.
+* `fct_customer_revenue` gets data from **two** places: `stg_customers` (along the customer path) and `int_order_items` (along the orders path).
+* Because `rpt_exec_kpis` sits downstream of `fct_customer_revenue`, it shows up along **both** routes—one at `hop_level = 3` and one at `hop_level = 4`.
+* In data engineering, seeing **every path** is super helpful during **impact analysis** and **debugging**: if `raw_orders` has bad data, you can trace every route it takes to reach `rpt_exec_kpis`.
 
 ---
 
-## How to Run in DuckDB (Windows Command Prompt)
+## How to Run This Lab in DuckDB (Windows Command Prompt)
 
-1. Open Command Prompt in `week4_recursive_ctes`:
+1. Open Command Prompt and go to the Week 4 folder:
 ```cmd
 cd C:\Projects\sql-data-engineering-mastery\week4_recursive_ctes
 
 ```
 
 
-2. Start DuckDB with the Week 4 database file:
+2. Start DuckDB with a local database file for Week 4:
 ```cmd
 ..\duckdb.exe week4_practice.duckdb
 
 ```
 
 
-3. Run the lab script:
+3. Inside the DuckDB prompt (`week4_practice D`), execute the SQL file:
 ```sql
 .read week4_lab.sql
 
 ```
 
 
-4. Exit DuckDB when finished so the database file lock is released:
+4. Exit DuckDB when you're done so the database file lock is released:
 ```sql
 .exit
 
