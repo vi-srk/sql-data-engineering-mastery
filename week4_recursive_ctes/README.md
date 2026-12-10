@@ -54,34 +54,34 @@ If you try to print the full reporting chain with normal self-`JOIN`s, you have 
 * If a new person joins **5 levels** down tomorrow, a query written with 2 `JOIN`s misses them unless you manually edit the SQL.
 
 ### Example 2: Data Pipelines Have Varying Depths Too
-In a data warehouse, one table might be only **1 step** away from raw data, while a complex report might be **4, 6, or 10 steps** away. You shouldn't have to rewrite your query every time a new transformation step is added to a pipeline.
+In a data warehouse, data rarely lands in one jump. A single table might take **1 hop** from source to use, while a business report might take **4 or more hops** across multiple transformations. If a new step gets added in the middle later, you shouldn't have to rewrite your query from scratch.
 
-A **recursive CTE** solves this by repeating the **exact same step rule** automatically:
-1. Start with the beginning rows (**Anchor**).
-2. Find rows connected to what you just found (**Recursive step**).
-3. Repeat until a step returns **0 new rows**, at which point SQL stops on its own.
+A **recursive CTE** handles this by repeating the same simple loop automatically:
+1. **Start at the beginning (Anchor):** Grab the starting tables (such as `raw_orders` and `raw_customers`).
+2. **Take one step forward (Recursive step):** Find tables that directly depend on the tables you just found (such as `stg_orders`).
+3. **Repeat until nothing new is found:** Keep stepping forward (`int_order_items` -> `fct_customer_revenue` -> `rpt_exec_kpis`) until a pass returns **0 new rows**, then stop.
 
 ---
 
 ## What Each Table and Pipeline Layer Means
 
 ### 1. The Lineage Mapping Table (`table_lineage`)
-Notice that `table_lineage` does **not** hold customer names, order amounts, or revenue numbers. Instead, it holds **metadata about table relationships**—a map showing which table feeds which table:
-* `upstream_table`: The **parent / source** table that supplies data *into* a step (think: *where the water comes from*).
-* `downstream_table`: The **child / target** table created *from* that upstream data (think: *where the water flows to*).
+Notice that `table_lineage` does **not** store actual customer names, order totals, or revenue numbers. Instead, it stores **metadata** (information *about* your tables)—specifically, a map of which table feeds which table:
+* `upstream_table`: The **parent / source** table that supplies data *into* a step (where the data flows *from*).
+* `downstream_table`: The **child / target** table created *from* that input (where the data flows *to*).
 
-Because arrows point in one direction (`upstream_table` -> `downstream_table`), data engineers call this a **directed graph**.
+Because every arrow has a clear direction (`upstream_table -> downstream_table`), data engineers call this a **directed graph**.
 
 ### 2. What Each Pipeline Layer Means in Data Engineering
-In layered data warehouses and `dbt`-style projects, table prefixes show the maturity and purpose of the data at each stage:
+In layered data warehouses and `dbt`-style projects, table name prefixes tell you what stage the data is in:
 
 | Table Name | Layer | What It Means in Plain English |
 | :--- | :--- | :--- |
-| `raw_customers`, `raw_orders` | **Raw / Landing** | Untouched data pulled from source systems (like an app database, checkout service, or CRM). Treated as `'ROOT'` starting points here. |
-| `stg_customers`, `stg_orders` | **Staging** | Lightly cleaned data—consistent column names, proper data types (like dates/numbers), and basic deduplication—without heavy business rules yet. |
-| `int_order_items` | **Intermediate** | A middle helper model that shapes or joins staging data (such as preparing order-item details) before building final business tables. |
+| `raw_customers`, `raw_orders` | **Raw / Landing** | Untouched source data pulled from external systems (like an app database, checkout service, or CRM). Marked as `'ROOT'` starting points in this lab. |
+| `stg_customers`, `stg_orders` | **Staging** | Lightly cleaned data—consistent column names, proper data types (like dates and numbers), and basic deduplication—without heavy business logic yet. |
+| `int_order_items` | **Intermediate** | A helper step that shapes or joins staging data (such as preparing order-item details) before building final business tables. |
 | `fct_customer_revenue` | **Fact** | A core business table measuring events or metrics (here, customer revenue) by combining multiple upstream inputs (`int_order_items` and `stg_customers`). |
-| `rpt_exec_kpis` | **Reporting / Mart** | A clean, aggregated table built specifically for dashboards or executive KPIs. |
+| `rpt_exec_kpis` | **Reporting / Mart** | A clean summary table built specifically for dashboards or leadership KPIs. |
 
 ---
 
