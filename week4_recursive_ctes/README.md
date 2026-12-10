@@ -1,5 +1,52 @@
 # Week 4: Recursive CTEs — Graph Traversal & Hierarchical Lineage
 
+## Big Picture: What Are Graph Traversal & Hierarchical Lineage?
+
+### 1. Graph Traversal (Walking Connected Nodes Step by Step)
+In data engineering, many relationships aren't flat lists—they are **graphs** made of **nodes** (things like tables, employees, product categories, or user accounts) and **edges** (connections between them, like *"Table A feeds Table B"* or *"Employee B reports to Employee A"*).
+
+* **Hierarchical data (a tree):** Each child has one parent above it, branching downward (for example, a company org chart, nested folders, or product categories).
+* **Directed graph (a one-way network):** Connections point in a specific direction (`A -> B`), and a node can sometimes have multiple parents (for example, a sales table fed by both an `orders` table and a `customers` table).
+* **Graph traversal:** The process of starting at one or more nodes and following connected edges step by step—discovering neighbors, then their neighbors, and so on—until you reach the end of the chain or hit a limit.
+
+### 2. Hierarchical Lineage (Tracing Where Data Comes From & Goes)
+**Data lineage** is the trail showing how data moves and transforms over time: where a field or table originates, what transformations touch it, and which downstream tables or dashboards depend on it. **Hierarchical lineage** looks at that dependency chain across levels/hops—from early upstream sources down through intermediate transformations to final outputs.
+
+---
+
+## Why We Use Recursive CTEs for This
+
+A standard `JOIN` only looks across a **fixed number of steps** you write by hand. If a pipeline has 3 hops today and someone adds a 5th transformation step next month, a fixed `JOIN` query won't see the new depth unless you rewrite the SQL.
+
+A **recursive CTE** (`WITH RECURSIVE`) solves **variable-depth traversal** directly inside SQL:
+* It starts with a seed set of rows (**anchor member**).
+* It repeatedly joins back to its own previous results to step one level deeper (**recursive member**).
+* It stops automatically when a step produces no new rows (or when you add a safety guard like a max depth or cycle check).
+
+---
+
+## Where This Fits in an ETL / ELT Pipeline
+
+In ETL (Extract, Transform, Load) and ELT (Extract, Load, Transform) pipelines, lineage and recursive traversal show up in two main ways:
+
+* **Metadata & catalog / governance layer (across Extract, Transform, and Load):** Lineage tracks which source tables are extracted, how staging/warehouse models transform them, and which BI dashboards or ML models consume the final tables.
+* **Transformation & reporting layer (SQL / `dbt` / warehouse models):** Engineers use recursive CTEs during **transform** or **analytics/metadata** steps to flatten hierarchies (like org charts, categories, or account trees), roll up parent-child metrics, or build dependency/impact views before data is queried downstream.
+
+---
+
+## Real-World Data Engineering Use Cases
+
+* **Incident root-cause & impact analysis:** An upstream ingestion job fails or delivers bad data—recursive lineage shows every downstream staging, fact, and executive report table that could be affected (and in what order to backfill or re-run them).
+* **Schema change & deprecation safety:** Before renaming or dropping a column or table, you check all downstream consumers so you don't silently break a dashboard or model.
+* **Compliance & PII auditing:** Security or privacy teams trace where sensitive fields (like emails, addresses, or payment IDs) enter the warehouse and which downstream tables expose them.
+* **Org charts, category trees & rollups:** Flattening nested employee hierarchies, product category trees, or multi-level assemblies/bills of materials so BI tools can filter or roll up totals cleanly.
+* **Dependency & execution ordering:** Walking task or model dependencies to see multi-hop chains and spot circular references (`A -> B -> A`) before they cause infinite loops or broken DAGs.
+
+---
+
+## What We Are Going to Do in This Lab
+Now that you have the big picture, in this lab we build a small `table_lineage` dependency table in DuckDB and use `WITH RECURSIVE` to trace how data flows step by step—from `'ROOT'` source tables (`raw_customers`, `raw_orders`) through staging, intermediate, and fact tables all the way to `rpt_exec_kpis`, recording both `hop_level` and the full `lineage_path` along the way.
+
 ## Overview: What We Are Going to Do in This Lab
 In this lab, we build a small **data lineage** table in DuckDB and write a **recursive CTE** (`WITH RECURSIVE`) to trace how data flows step by step—from raw source tables all the way to a final executive report.
 
