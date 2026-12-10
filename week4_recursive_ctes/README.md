@@ -14,15 +14,43 @@ If you are brand new to data engineering, don't worry about the big words in the
 ## Why Standard `JOIN`s Aren't Enough (With a Simple Example)
 
 ### Example 1: An Org Chart ("Who Reports to Whom?")
-Imagine an `employees` table where each person lists their `manager_id`:
-* **Alice** (CEO — no manager above her)
-* **Bob** reports to **Alice**
-* **Carla** reports to **Bob**
-* **David** reports to **Carla**
+Imagine an `employees` table where each person lists their `manager_id` (which points to their manager's `employee_id` in the same table):
 
-If you try to print the full reporting chain with a normal `JOIN`, you have to guess ahead of time how many levels exist:
-* **1 `JOIN`** only reaches **1 level** down (`Alice -> Bob`).
-* **2 `JOIN`s** only reach **2 levels** down (`Alice -> Bob -> Carla`).
+| `employee_id` | `name` | `manager_id` |
+| :--- | :--- | :--- |
+| `1` | `Alice` | `NULL` *(CEO — no manager above her)* |
+| `2` | `Bob` | `1` *(reports to Alice)* |
+| `3` | `Carla` | `2` *(reports to Bob)* |
+| `4` | `David` | `3` *(reports to Carla)* |
+
+If you try to print the full reporting chain with normal self-`JOIN`s, you have to hardcode how many levels deep to look:
+
+* **1 `JOIN` (only reaches 1 level down — `Alice -> Bob`):**
+  ```sql
+  SELECT
+      e1.name AS top_manager,
+      e2.name AS direct_report
+  FROM employees e1
+  JOIN employees e2
+      ON e1.employee_id = e2.manager_id
+  WHERE e1.manager_id IS NULL;
+  ```
+  *Result:* Shows `Alice` and `Bob`, and stops there—Carla and David are invisible.
+
+* **2 `JOIN`s (only reaches 2 levels down — `Alice -> Bob -> Carla`):**
+  ```sql
+  SELECT
+      e1.name AS level_0_ceo,
+      e2.name AS level_1_report,
+      e3.name AS level_2_report
+  FROM employees e1
+  LEFT JOIN employees e2
+      ON e1.employee_id = e2.manager_id
+  LEFT JOIN employees e3
+      ON e2.employee_id = e3.manager_id
+  WHERE e1.manager_id IS NULL;
+  ```
+  *Result:* Reaches `Carla`, but still misses `David` (level 3). Every extra level requires editing the SQL to add another `LEFT JOIN` and another output column.
 * If a new person joins **5 levels** down tomorrow, a query written with 2 `JOIN`s misses them unless you manually edit the SQL.
 
 ### Example 2: Data Pipelines Have Varying Depths Too
