@@ -1,46 +1,45 @@
 # Week 2: Transactions, Idempotent Upserts, & Concurrency
 
 ## Introduction
-In Week 1, you set up table rules and bulk-loaded data so bad records wouldn't slip in. In real data engineering, though, pipelines don't just run once in a clean vacuum—scripts crash halfway through, scheduled jobs get retried, and two processes can try to write to the same database at the same time.
+In Week 1, you set up table rules and loaded data so bad records wouldn't slip in. In real data engineering, though, pipelines rarely run in a clean vacuum: scripts crash mid-batch, orchestrators retry failed tasks, and two processes can try to touch the same database at once.
 
-In this lab, you will practice how to keep your data safe and consistent when things go wrong during a run:
-- **Transactions (`BEGIN`, `COMMIT`, `ROLLBACK`):** Group multiple database changes into a single all-or-nothing step so a failure halfway through doesn't leave partial data behind.
-- **Idempotent Upserts (`INSERT ... ON CONFLICT DO UPDATE`):** Make data loads safe to re-run so retrying a batch updates existing records or adds new ones instead of crashing on duplicate IDs.
-- **Concurrency & File Locks:** Understand what happens when multiple processes try to access a local `.duckdb` database file at once, and why job scheduling matters.
-
-## Overview
-In real data pipelines, things go wrong mid-run, jobs get retried, and two scripts can try to touch the same database at once. This lab shows how to keep your data safe and clean using transactions, re-runnable upserts, and awareness of file locks.
+In this lab, you practice keeping data consistent under failure and retries:
+* **Transactions (`BEGIN`, `COMMIT`, `ROLLBACK`):** Group multiple writes into one atomic (all-or-nothing) unit so a mid-run error doesn't leave half-applied data.
+* **Idempotent Upserts (`INSERT ... ON CONFLICT DO UPDATE`):** Make loads safe to re-run (**idempotent**—same end state whether run once or retried) so duplicate keys update or stay put instead of crashing.
+* **Concurrency & File Locks:** Understand single-writer locks on local `.duckdb` files and why overlapping schedules cause errors.
 
 ## What We Built (`week2_lab.sql` & `pipeline_upsert.sql`)
 
 ### 1. Creating the Tables (`customers` and `orders`)
-- `customers`: Stores each customer's ID, unique email, and status.
-- `orders`: Stores each order's ID, which customer placed it, and the order amount (blocking negative numbers with `CHECK`).
+* `customers`: Stores each customer's ID, unique email, and status.
+* `orders`: Stores each order's ID, owning `customer_id`, and `amount` (guarded by `CHECK (amount >= 0.00)`).
 
 ### 2. Transactions: All-or-Nothing Changes (`BEGIN`, `COMMIT`, `ROLLBACK`)
-In `week2_lab.sql`, we include two transaction blocks purely for learning—one that fails and rolls back, and one with valid data that commits:
-- `BEGIN;`: Starts a group of changes so they aren't permanently saved yet.
-- `ROLLBACK;`: Cancels everything done since `BEGIN;` when an error happens (like a negative order amount), leaving tables clean.
-- `COMMIT;`: Saves all changes in the group permanently once every step succeeds.
+`week2_lab.sql` includes two teaching blocks—one that fails and rolls back, and one valid batch that commits:
+* `BEGIN;`: Starts a transaction boundary so changes aren't permanently published yet.
+* `ROLLBACK;`: Discards statements since `BEGIN;` when an error occurs (such as a negative `amount`).
+* `COMMIT;`: Persists all statements in the transaction together once every check passes.
 
 ### 3. Idempotent Upserts: Safe to Re-Run (`INSERT ... ON CONFLICT DO UPDATE`)
-Pipelines often retry after a network hiccup or re-send a batch. Running a normal `INSERT` twice on the same `order_id` causes a duplicate key error.
-- `ON CONFLICT (order_id) DO UPDATE SET ...`: If `order_id` already exists, it updates the row instead of failing.
-- `EXCLUDED.customer_id` and `EXCLUDED.amount`: Point to the new values coming in from your `INSERT` statement.
-- Running the same upsert again gives the same result with no duplicates and no errors.
+Retries after timeouts or duplicate deliveries are normal in ETL/ELT. A plain `INSERT` on an existing `order_id` fails with a primary-key conflict.
+* `ON CONFLICT (order_id) DO UPDATE SET ...`: Routes collisions into an update instead of aborting.
+* `EXCLUDED.customer_id` and `EXCLUDED.amount`: Refer to the incoming candidate row from the `INSERT` statement that collided.
+* **Practical caveat:** Even when idempotent in final state, updating rows that didn't change can cause extra churn/write amplification (especially in MVCC or copy-on-write engines). In production, teams sometimes add a `WHERE` guard using `IS DISTINCT FROM` (which handles `NULL`s safely) to skip no-op rewrites.
 
 ### 4. Concurrency & File Locks
-- A local `.duckdb` file only lets one process write at a time. If `duckdb.exe` already has the file open, a second process trying to open it hits an `IO Error`.
-- Simple takeaway: Don't let overlapping jobs write to the same local database file at the same time—run them one after another or coordinate schedules.
+* A local `.duckdb` file enforces single-writer access. If `duckdb.exe` (or another script) already holds the file open, a second writer can hit an `IO Error`.
+* **Takeaway:** Avoid overlapping writes to the same local database file; serialize jobs or coordinate schedules.
 
 ### 5. Real-World Pipeline Pattern (`pipeline_upsert.sql`)
-In a real pipeline, you generally don't keep separate rollback/commit test blocks or hardcoded `VALUES` inserts inside production SQL. Instead, a real batch run uses:
-- **A staging table (`stg_orders`):** Holds incoming batch rows for the current run before merging them into the target table.
-- **A single transaction (`BEGIN;` ... `COMMIT;`):** Applies the batch atomically (or rolls back on error via your runner/orchestrator).
-- **Set-based `INSERT ... SELECT ... ON CONFLICT`:** Upserts staged rows cleanly so re-running the same batch is safe and idempotent.
+Production batch SQL usually avoids hardcoded `VALUES` seeds and separate test rollbacks, favoring:
+* **Staging table (`stg_orders`):** Temporary landing area for the current batch before merging.
+* **Atomic transaction (`BEGIN; ... COMMIT;`):** Applies the batch together or rolls back on failure.
+* **Set-based upsert (`INSERT ... SELECT ... ON CONFLICT`):** Merges staged rows cleanly on retries.
 
 ## How to Run
-1. Open Command Prompt in `week2_transactions_upserts`.
-2. Start DuckDB with the database file:
+1. Open Command Prompt in `week2_transactions_upserts` (or run from the repo root `C:\Projects\sql-data-engineering-mastery`).
+2. Start DuckDB against your database file (adjust the relative path if `duckdb.exe` is in the repo root):
    ```cmd
    ..\duckdb.exe week2_practice.duckdb
+   ```
+3. Run `.read week2_lab.sql` (or `pipeline_upsert.sql`), verify the output, and run `.exit` so the file lock is released.
