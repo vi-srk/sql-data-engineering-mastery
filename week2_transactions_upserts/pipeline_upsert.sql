@@ -39,7 +39,9 @@ SELECT
 FROM stg_orders
 ON CONFLICT (order_id) DO UPDATE SET
     customer_id = EXCLUDED.customer_id,
-    amount = EXCLUDED.amount;
+    amount = EXCLUDED.amount
+WHERE orders.customer_id IS DISTINCT FROM EXCLUDED.customer_id
+   OR orders.amount IS DISTINCT FROM EXCLUDED.amount;
 
 COMMIT;
 
