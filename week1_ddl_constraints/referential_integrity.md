@@ -1,4 +1,6 @@
-# Referential Integrity in Data Engineering
+# Referential Integrity, Data Erasure & Cascading Deletes
+
+> **Runnable SQL Script:** See [`referential_integrity_demo.sql`](./referential_integrity_demo.sql) for all examples in this guide.
 
 ## What Is Referential Integrity?
 
@@ -59,43 +61,92 @@ COPY raw_orders FROM 'orders.csv' (AUTO_DETECT TRUE, HEADER TRUE);
 
 ---
 
-## Handling Parent Updates & Deletes (`ON DELETE` / `ON UPDATE`)
+## Handling Customer Deletions in Data Engineering
 
-When a parent row is deleted or its ID changes, SQL lets you define what happens to its child rows:
+When a customer deletes their account, **you rarely want to delete their financial order history**, because doing so alters past revenue totals. Data engineers handle parent deletions in one of three ways:
 
-| Rule | Behavior | Best Use Case |
-| :--- | :--- | :--- |
-| **`RESTRICT` / `NO ACTION`** *(Default)* | Blocks deleting a parent row if any child rows still reference it. | Protecting financial/order history from accidental deletion. |
-| **`CASCADE`** | Automatically deletes (or updates) all matching child rows when the parent is deleted. | Cleaning up temporary session logs or test user data. |
-| **`SET NULL`** | Keeps the child row, but sets its foreign key column to `NULL`. | Retaining anonymous order metrics after a user exercises GDPR deletion rights. |
+| Method | What Happens to `customers` Row | What Happens to Child Row (`orders` / `cart`) | Best Use Case |
+| :--- | :--- | :--- | :--- |
+| **`RESTRICT` / `NO ACTION`** *(Default)* | Deletion is blocked if child rows exist. | Remains untouched. | Protecting core financial/order tables from accidental deletes. |
+| **`ON DELETE SET NULL`** | Permanently deleted (or PII scrubbed). | Kept, with `customer_id` changed to `NULL`. | **Personal data erasure (GDPR / PIPEDA)** while keeping revenue totals accurate. |
+| **`ON DELETE CASCADE`** | Permanently deleted. | Permanently deleted automatically. | Temporary/non-financial data like **shopping carts** or **login sessions**. |
 
-**Example:**
+### 1. Personal Data Erasure (`ON DELETE SET NULL` vs. In-Place Scrubbing)
+
+When a user requests privacy erasure, remove their personal identity while keeping their order dollar amounts intact:
+
 ```sql
-CREATE TABLE order_items (
-    item_id INTEGER PRIMARY KEY,
-    order_id INTEGER REFERENCES raw_orders(order_id) ON DELETE CASCADE
+CREATE TABLE customers_gdpr (
+    customer_id INT PRIMARY KEY,
+    customer_email VARCHAR(100) NOT NULL
 );
+
+-- Note: customer_id must allow NULL so historical orders survive erasure
+CREATE TABLE orders_gdpr (
+    order_id INT PRIMARY KEY,
+    customer_id INT,
+    amount DECIMAL(10, 2),
+    FOREIGN KEY (customer_id) 
+        REFERENCES customers_gdpr(customer_id) 
+        ON DELETE SET NULL
+);
+
+INSERT INTO customers_gdpr VALUES (1, 'alice@example.com');
+INSERT INTO orders_gdpr VALUES (101, 1, 150.00);
+
+-- Delete Alice: her personal record is erased, and order 101 stays with customer_id = NULL
+DELETE FROM customers_gdpr WHERE customer_id = 1;
+```
+
+**Alternative (In-Place PII Scrubbing):** Many analytics teams overwrite personal columns instead of deleting the row so downstream joins never break:
+```sql
+UPDATE customers_gdpr
+SET customer_email = 'deleted_' || customer_id || '@anonymized.local'
+WHERE customer_id = 1;
+```
+
+### 2. Automatic Child Deletion (`ON DELETE CASCADE`)
+
+Use `ON DELETE CASCADE` only when child records have zero standalone business value without the parent:
+
+```sql
+CREATE TABLE customers_cascade (
+    customer_id INT PRIMARY KEY,
+    customer_email VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE shopping_cart (
+    cart_item_id INT PRIMARY KEY,
+    customer_id INT NOT NULL,
+    product_name VARCHAR(100),
+    FOREIGN KEY (customer_id) 
+        REFERENCES customers_cascade(customer_id) 
+        ON DELETE CASCADE
+);
+
+INSERT INTO customers_cascade VALUES (1, 'alice@example.com');
+INSERT INTO shopping_cart VALUES (501, 1, 'Mountain Bike'), (502, 1, 'Helmet');
+
+-- Delete Alice: cart items 501 and 502 are automatically deleted too
+DELETE FROM customers_cascade WHERE customer_id = 1;
 ```
 
 ---
 
 ## Transactional Databases vs. Cloud Data Warehouses
 
-A critical distinction every Data Engineer must know is how different database engines treat Foreign Keys:
-
 | Environment | Examples | Enforces Foreign Keys? | How Data Engineers Handle It |
 | :--- | :--- | :--- | :--- |
 | **OLTP & Local Engines** | PostgreSQL, SQL Server, MySQL, DuckDB | **Yes** (Strictly enforced on every write) | Rely on `FOREIGN KEY` constraints and load parent tables before child tables. |
-| **Cloud Data Warehouses** | Snowflake, BigQuery, Databricks, Redshift | **No** (Accepted in DDL for metadata/optimizer hints, but *not* enforced) | Checking constraints across billions of rows slows down bulk ingestion. Instead, engineers run automated post-load tests (e.g., `dbt` `relationships` tests) or `LEFT ANTI JOIN` checks. |
+| **Cloud Data Warehouses** | Snowflake, BigQuery, Databricks, Redshift | **No** (Accepted in DDL for metadata/optimizer hints, but *not* enforced) | Checking constraints across billions of rows slows down bulk ingestion. Engineers run automated post-load tests (e.g., `dbt` `relationships` tests) or `LEFT ANTI JOIN` checks. |
 
 ---
 
 ## How to Audit & Catch Orphan Records in SQL
 
-When working in a cloud data warehouse where foreign keys are not enforced, run a **Left Anti Join** query to detect orphan records before exposing tables to BI dashboards:
+In cloud warehouses where foreign keys are not enforced, run a **Left Anti Join** query to catch orphan records before exposing tables to BI dashboards:
 
 ```sql
--- Find any orders whose customer_id does not exist in the customers table
 SELECT 
     o.order_id,
     o.customer_id AS missing_customer_id,
@@ -108,11 +159,12 @@ WHERE c.customer_id IS NULL;
 ```
 
 * **0 rows returned:** Referential integrity is healthy.
-* **1+ rows returned:** You have orphan records that should be quarantined in a Dead Letter Queue (DLQ) or flagged by an automated CI/data quality test.
+* **1+ rows returned:** Orphan records detected—route them to a Dead Letter Queue (DLQ) or fail the pipeline check.
 
 ---
 
 ## Key Takeaways
 * **Referential Integrity** prevents orphan records by linking child `FOREIGN KEY` columns to parent `PRIMARY KEY` columns.
-* **Always load parent tables before child tables** in relational pipelines.
-* **In cloud warehouses (Snowflake, BigQuery, Databricks)**, enforce referential integrity through **automated data quality tests** rather than relying on database-level constraints.
+* **Never hard-delete customer orders** when erasing personal data—use `ON DELETE SET NULL` or in-place PII scrubbing so financial reports remain accurate.
+* **Reserve `ON DELETE CASCADE`** for transient data like shopping carts, session tokens, or test records.
+* **In cloud warehouses (Snowflake, BigQuery, Databricks)**, enforce referential integrity through **automated data quality tests** rather than database constraints.
