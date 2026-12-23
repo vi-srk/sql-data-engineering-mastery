@@ -20,6 +20,17 @@ Constraints are rules attached directly to your table schema. If an incoming row
 
 * **Why this matters in pipelines:** Without constraints, bad upstream data silently poisons downstream tables (**garbage in, garbage out**). Enforcing **referential integrity** (`FOREIGN KEY`) guarantees every order links back to a real customer.
 
+### Referential Integrity (Why `PRIMARY KEY` + `FOREIGN KEY` Matter)
+**Referential integrity** is a relational rule ensuring relationships between tables stay valid—meaning a record in one table cannot reference a non-existent record in another. In SQL, it is enforced using **Primary Keys** (parent identity) and **Foreign Keys** (child reference).
+
+Using this lab's `customers` (parent) and `raw_orders` (child) tables:
+* **Blocks invalid inserts:** Attempting to load an order for a `customer_id` that does not exist in `customers` fails with a foreign-key constraint error instead of creating an **orphan record**.
+* **Protects parent deletes and updates:** Deleting or altering a parent customer who still has child orders is blocked unless you explicitly define a referential action (in SQL engines that support them, such as `ON DELETE CASCADE` or `ON DELETE SET NULL`).
+
+#### Why Data Engineers Care
+* **Prevents silent data loss in `INNER JOIN`s:** Orphan keys in an orders table get dropped when joined to a customer dimension, quietly under-reporting revenue in BI dashboards.
+* **Cloud warehouse caveat:** Modern MPP/cloud warehouses (such as Snowflake, BigQuery, and Databricks) often treat declared foreign keys as informational/metadata rather than enforcing them on every bulk write for throughput reasons. Teams therefore pair DDL with post-load relationship checks (for example, automated `relationships` tests in a `dbt` layer).
+
 ### 3. Bulk Loading — Moving Data at Scale
 * **What it is:** Reading an entire file (like `orders.csv`) into a table in one high-speed batch command (`COPY raw_orders FROM 'orders.csv' ...`) rather than running thousands of individual `INSERT` statements one row at a time.
 * **Why it matters:** Single-row `INSERT`s carry heavy overhead (parsing, logging, and committing one row at a time). Bulk loading streams large batches efficiently while **still checking every data type and constraint**.
